@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Тест</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .quiz-container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .quiz-title {
+            text-align: center;
+            color: #333;
+            margin-bottom: 30px;
+        }
+        .question {
+            margin-bottom: 25px;
+            padding: 20px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            background-color: #fafafa;
+        }
+        .question-text {
+            font-weight: bold;
+            margin-bottom: 15px;
+            color: #444;
+        }
+        .answer-option {
+            display: block;
+            margin-bottom: 10px;
+            padding: 10px;
+            background: white;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        .answer-option:hover {
+            background-color: #f0f0f0;
+        }
+        .answer-option input[type="radio"] {
+            margin-right: 10px;
+        }
+        .submit-btn {
+            display: block;
+            width: 100%;
+            padding: 15px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 16px;
+            cursor: pointer;
+            margin-top: 30px;
+            transition: background-color 0.3s;
+        }
+        .submit-btn:hover {
+            background-color: #0056b3;
+        }
+        .submit-btn:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        .loading {
+            text-align: center;
+            color: #666;
+        }
+        .error {
+            color: #dc3545;
+            background-color: #f8d7da;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+        .success {
+            color: #155724;
+            background-color: #d4edda;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+        .info {
+            color: #004085;
+            background-color: #cce5ff;
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="quiz-container">
+        <h1 class="quiz-title" id="quizTitle">Загрузка теста...</h1>
+        <div id="message"></div>
+        <div id="questionsContainer" class="loading">
+            Загрузка вопросов...
+        </div>
+        <button id="submitBtn" class="submit-btn" style="display: none;">Пройти тест</button>
+    </div>
+
+    <script>
+        let quizData = null;
+        let selectedAnswers = {};
+        let currentAttemptId = null;
+        let currentUserId = 1; // В реальном приложении это будет получаться из JWT токена
+
+        // Загрузка данных теста
+        async function loadQuiz() {
+            try {
+                showMessage('Загрузка списка тестов...', 'info');
+                
+                // Загружаем список активных тестов
+                const quizzesResponse = await fetch('/api/v1/quizzes?active_only=true&limit=1');
+                console.log('Quizzes response status:', quizzesResponse.status);
+                
+                if (!quizzesResponse.ok) {
+                    const errorText = await quizzesResponse.text();
+                    console.error('Quizzes error:', errorText);
+                    throw new Error(`Ошибка загрузки тестов: ${quizzesResponse.status} - ${errorText}`);
+                }
+                
+                const quizzes = await quizzesResponse.json();
+                console.log('Quizzes loaded:', quizzes);
+                
+                if (!quizzes || quizzes.length === 0) {
+                    throw new Error('Нет доступных тестов');
+                }
+                
+                showMessage('Загрузка деталей теста...', 'info');
+                
+                // Загружаем детали первого теста с вопросами и вариантами ответов
+                const quizResponse = await fetch(`/api/v1/quizzes/${quizzes[0].id}/with-questions`);
+                console.log('Quiz details response status:', quizResponse.status);
+                
+                if (!quizResponse.ok) {
+                    const errorText = await quizResponse.text();
+                    console.error('Quiz details error:', errorText);
+                    throw new Error(`Ошибка загрузки деталей теста: ${quizResponse.status} - ${errorText}`);
+                }
+                
+                quizData = await quizResponse.json();
+                console.log('Quiz details loaded:', quizData);
+                
+                // Преобразуем данные в формат для отображения
+                const formattedQuizData = {
+                    id: quizData.id,
+                    title: quizData.title,
+                    questions: quizData.questions.map(q => ({
+                        id: q.id,
+                        text: q.text,
+                        answer_options: q.answer_options.map(ao => ({
+                            id: ao.id,
+                            text: ao.text
+                        }))
+                    }))
+                };
+                
+                quizData = formattedQuizData;
+                
+                document.getElementById('quizTitle').textContent = quizData.title;
+                renderQuestions();
+                document.getElementById('submitBtn').style.display = 'block';
+                showMessage('', 'info'); // очищаем сообщение об успехе
+                
+            } catch (error) {
+                console.error('Load quiz error:', error);
+                showMessage('Ошибка загрузки теста: ' + error.message, 'error');
+            }
+        }
+
+        // Начало теста
+        async function startQuiz() {
+            try {
+                showMessage('Начало теста...', 'info');
+                
+                const response = await fetch('/api/v1/quiz-attempts/?user_id=' + currentUserId, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        quiz_id: quizData.id
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Ошибка начала теста: ${response.status}`);
+                }
+
+                const result = await response.json();
+                currentAttemptId = result.attempt_id;
+                showMessage('Тест начат! Ответьте на вопросы и нажмите "Пройти тест" для завершения', 'success');
+                
+            } catch (error) {
+                showMessage('Ошибка при начале теста: ' + error.message, 'error');
+            }
+        }
+
+        // Отрисовка вопросов
+        function renderQuestions() {
+            const container = document.getElementById('questionsContainer');
+            container.innerHTML = '';
+            container.className = '';
+
+            quizData.questions.forEach(question => {
+                const questionDiv = document.createElement('div');
+                questionDiv.className = 'question';
+                
+                const questionText = document.createElement('div');
+                questionText.className = 'question-text';
+                questionText.textContent = `${question.id}. ${question.text}`;
+                questionDiv.appendChild(questionText);
+
+                question.answer_options.forEach(option => {
+                    const label = document.createElement('label');
+                    label.className = 'answer-option';
+                    
+                    const input = document.createElement('input');
+                    input.type = 'radio';
+                    input.name = `question_${question.id}`;
+                    input.value = option.id;
+                    input.onchange = () => selectAnswer(question.id, option.id);
+                    
+                    const span = document.createElement('span');
+                    span.textContent = option.text;
+                    
+                    label.appendChild(input);
+                    label.appendChild(span);
+                    questionDiv.appendChild(label);
+                });
+
+                container.appendChild(questionDiv);
+            });
+        }
+
+        // Выбор ответа
+        async function selectAnswer(questionId, answerId) {
+            selectedAnswers[questionId] = answerId;
+            updateSubmitButton();
+            
+            // Если попытка начата, сохраняем ответ сразу
+            if (currentAttemptId) {
+                try {
+                    await fetch(`/api/v1/quiz-attempts/${currentAttemptId}/submit-answer?question_id=${questionId}&selected_option_id=${answerId}`, {
+                        method: 'POST'
+                    });
+                } catch (error) {
+                    console.error('Ошибка сохранения ответа:', error);
+                }
+            }
+        }
+
+        // Обновление кнопки отправки
+        function updateSubmitButton() {
+            const submitBtn = document.getElementById('submitBtn');
+            const allAnswered = quizData.questions.every(q => selectedAnswers[q.id]);
+            submitBtn.disabled = !allAnswered;
+        }
+
+        // Завершение теста и расчет оценки
+        async function submitQuiz() {
+            if (!currentAttemptId) {
+                showMessage('Сначала начните тест', 'error');
+                return;
+            }
+            
+            const submitBtn = document.getElementById('submitBtn');
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Расчет результата...';
+
+            try {
+                const response = await fetch(`/api/v1/quiz-attempts/${currentAttemptId}/finish`, {
+                    method: 'POST'
+                });
+
+                if (!response.ok) {
+                    throw new Error(`Ошибка завершения теста: ${response.status}`);
+                }
+
+                const result = await response.json();
+                
+                // Показываем результат в alert окне
+                alert(result.message);
+                
+                showMessage('Тест завершен! Результат: ' + result.message, 'success');
+                submitBtn.textContent = 'Тест пройден';
+                
+                // Блокируем возможность изменить ответы
+                document.querySelectorAll('input[type="radio"]').forEach(input => {
+                    input.disabled = true;
+                });
+
+            } catch (error) {
+                showMessage('Ошибка при завершении теста: ' + error.message, 'error');
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Пройти тест';
+            }
+        }
+
+        // Показ сообщения
+        function showMessage(text, type) {
+            const messageDiv = document.getElementById('message');
+            messageDiv.textContent = text;
+            messageDiv.className = type;
+            messageDiv.style.display = 'block';
+            
+            setTimeout(() => {
+                messageDiv.style.display = 'none';
+            }, 5000);
+        }
+
+        // Инициализация
+        document.addEventListener('DOMContentLoaded', function() {
+            loadQuiz();
+            
+            document.getElementById('submitBtn').addEventListener('click', function() {
+                if (!currentAttemptId) {
+                    // Первый клик - начинаем тест
+                    startQuiz();
+                } else {
+                    // Второй клик - завершаем тест
+                    submitQuiz();
+                }
+            });
+        });
+    </script>
+</body>
+</html>
